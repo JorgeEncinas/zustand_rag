@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: zustand-pgvector
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: zustand_rag
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Automatically runs schema.sql on initial volume initialization
+      - ./schema.sql:/docker-entrypoint-initdb.d/init.sql
+volumes:
+  pgdata: 
