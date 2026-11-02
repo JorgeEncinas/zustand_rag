@@ -6,7 +6,7 @@ from search import hybrid_search
 RERANKER_MODEL = "BAAI/bge-reranker-base"
 
 print(f"Loading Cross-Encoder model ({RERANKER_MODEL})...")
-reranker = CrossEncoder(RERANKER_MODEL)
+reranker = CrossEncoder(RERANKER_MODEL, local_files_only=True)
 
 def rerank_chunks(query: str, candidates: list, top_n: int = 3):
     """

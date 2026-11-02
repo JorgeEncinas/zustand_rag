@@ -6,7 +6,7 @@ DB_URL = "postgresql://postgres:postgres@localhost:5432/zustand_rag"
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
 print("Loading local embedding model...")
-model = SentenceTransformer(MODEL_NAME)
+model = SentenceTransformer(MODEL_NAME, local_files_only=True)
 
 HYBRID_SEARCH_SQL = """
     WITH semantic_search AS (
