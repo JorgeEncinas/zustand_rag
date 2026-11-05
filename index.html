@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zustand RAG Explorer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    /* Styling for the replaced [N] citation badges */
+    .citation-ref {
+      display: inline-block;
+      cursor: pointer;
+      font-family: monospace;
+      font-size: 0.75rem;
+      font-weight: 600;
+      line-height: 1rem;
+      padding: 0.1rem 0.35rem;
+      margin: 0 0.15rem;
+      border-radius: 0.25rem;
+      background-color: rgba(99, 102, 241, 0.2);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.4);
+      transition: all 0.15s ease;
+      vertical-align: baseline;
+    }
+    .citation-ref:hover {
+      background-color: rgba(99, 102, 241, 0.4);
+      color: #ffffff;
+      border-color: #818cf8;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6 md:p-10 flex justify-center">
+  <div class="w-full max-w-4xl space-y-6">
+    <header class="border-b border-slate-800 pb-4 flex items-center justify-between">
+      <div>
+        <h1 class="text-xl font-bold tracking-tight text-white">Zustand Docs Assistant</h1>
+        <p class="text-xs text-slate-400">Hybrid Search + Cross-Encoder + Gemini 2.5 Flash</p>
+      </div>
+      <span class="text-xs font-mono px-2 py-1 bg-emerald-950/60 text-emerald-400 border border-emerald-800/50 rounded">SSE Streaming</span>
+    </header>
+
+    <!-- Query Box -->
+    <form id="chatForm" onsubmit="handleSubmit(event)" class="flex gap-2">
+      <input
+        id="queryInput"
+        type="text"
+        placeholder="Ask anything about Zustand..."
+        class="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-4 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+        value="How do I create a basic Zustand store?"
+      />
+      <button
+        id="submitBtn"
+        type="submit"
+        class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition disabled:opacity-50"
+      >
+        Send
+      </button>
+    </form>
+
+    <!-- Citations Drawer -->
+    <div id="citationsCard" class="hidden border border-slate-800/80 bg-slate-900/40 rounded-lg p-4 space-y-2">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Retrieved Documentation Chunks</h3>
+      <div id="citationsList" class="grid gap-2 sm:grid-cols-3"></div>
+    </div>
+
+    <!-- Output Panel -->
+    <div id="outputCard" class="hidden border border-slate-800 bg-slate-900/60 rounded-lg p-6 space-y-3">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-2">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Answer</h3>
+        <span id="statusIndicator" class="text-xs text-indigo-400 font-mono"></span>
+      </div>
+      <div id="answerBody" class="prose prose-invert prose-sm max-w-none prose-pre:bg-slate-950 prose-pre:border prose-pre:border-slate-800"></div>
+    </div>
+  </div>
+
+  <script>
+    // Global citation highlight helper
+    window.focusCitation = function(index) {
+      const card = document.getElementById(`citation-card-${index}`);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        card.classList.add("ring-2", "ring-indigo-400", "bg-slate-800");
+        setTimeout(() => {
+          card.classList.remove("ring-2", "ring-indigo-400", "bg-slate-800");
+        }, 1200);
+      }
+    };
+
+    function formatAnswerWithCitations(rawMarkdown) {
+      // Replaces [1] or [2] with an interactive HTML button before marked parses it
+      const transformed = rawMarkdown.replace(/\[(\d+)\]/g, (match, p1) => {
+        return `<button type="button" class="citation-ref" onclick="focusCitation(${p1})">[${p1}]</button>`;
+      });
+      return marked.parse(transformed);
+    }
+
+    async function handleSubmit(e) {
+      e.preventDefault();
+      const query = document.getElementById("queryInput").value.trim();
+      if (!query) return;
+
+      const submitBtn = document.getElementById("submitBtn");
+      const citationsCard = document.getElementById("citationsCard");
+      const citationsList = document.getElementById("citationsList");
+      const outputCard = document.getElementById("outputCard");
+      const answerBody = document.getElementById("answerBody");
+      const statusIndicator = document.getElementById("statusIndicator");
+
+      submitBtn.disabled = true;
+      citationsCard.classList.add("hidden");
+      citationsList.innerHTML = "";
+      outputCard.classList.remove("hidden");
+      statusIndicator.innerText = "Retrieving & reranking...";
+      answerBody.innerHTML = "<p class='text-slate-500 animate-pulse text-sm'>Processing context...</p>";
+
+      let accumulatedText = "";
+
+      try {
+        const response = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query })
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP error ${response.status}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const messages = buffer.split("\n\n");
+          buffer = messages.pop(); // Retain incomplete fragment
+
+          for (const msg of messages) {
+            if (!msg.trim()) continue;
+
+            const lines = msg.split("\n");
+            let eventType = "message";
+            let rawData = "";
+
+            for (const line of lines) {
+              if (line.startsWith("event:")) {
+                eventType = line.replace("event:", "").trim();
+              } else if (line.startsWith("data:")) {
+                rawData = line.replace("data:", "").trim();
+              }
+            }
+
+            if (eventType === "citations") {
+              const citations = JSON.parse(rawData);
+              citationsList.innerHTML = citations.map(c => `
+                <div id="citation-card-${c.citation_index}" class="border border-slate-800 bg-slate-950 p-3 rounded text-xs space-y-1 transition duration-300">
+                  <div class="flex items-center justify-between text-indigo-400 font-semibold font-mono">
+                    <span>[${c.citation_index}] ${c.source_file}</span>
+                  </div>
+                  <div class="text-slate-400 text-[11px] truncate">${c.header || "General"}</div>
+                  <p class="text-slate-300 font-mono text-[10px] line-clamp-3 leading-relaxed">${c.preview}</p>
+                </div>
+              `).join("");
+              citationsCard.classList.remove("hidden");
+              statusIndicator.innerText = "Streaming answer...";
+              answerBody.innerHTML = "";
+            } else if (eventType === "token") {
+              const payload = JSON.parse(rawData);
+              accumulatedText += payload.token;
+              answerBody.innerHTML = formatAnswerWithCitations(accumulatedText);
+            } else if (eventType === "error") {
+              const payload = JSON.parse(rawData);
+              statusIndicator.innerText = "Error";
+              answerBody.innerHTML += `<div class="p-3 bg-rose-950/50 border border-rose-800 text-rose-300 rounded text-xs mt-2">${payload.error}</div>`;
+            } else if (eventType === "done") {
+              statusIndicator.innerText = "Complete";
+            }
+          }
+        }
+      } catch (err) {
+        statusIndicator.innerText = "Failed";
+        answerBody.innerHTML = `<span class="text-rose-400 text-sm">Error connecting to stream: ${err.message}</span>`;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

@@ -1,4 +1,5 @@
 import psycopg
+from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 from sentence_transformers import SentenceTransformer
 
@@ -7,6 +8,15 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
 print("Loading local embedding model...")
 model = SentenceTransformer(MODEL_NAME, local_files_only=True)
+
+# Initialized once; safe across multiple threads.
+pool = ConnectionPool(
+    conninfo=DB_URL,
+    min_size=2,
+    max_size=10,
+    open=True,
+    configure=register_vector # Runs once per physical connection on creation.
+)
 
 HYBRID_SEARCH_SQL = """
     WITH semantic_search AS (
@@ -66,8 +76,7 @@ def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60
         normalize_embeddings=True
     ).tolist()
 
-    with psycopg.connect(DB_URL) as conn:
-        register_vector(conn)
+    with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 HYBRID_SEARCH_SQL,

@@ -1,5 +1,6 @@
 import os
 import time
+import asyncio
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
@@ -31,9 +32,7 @@ raw_llm = ChatGoogleGenerativeAI(
     api_key=api_key,
     request_timeout=30.0,
     max_retries=2,
-    transport="rest"
-    # Below argument is being ignored.
-    #temperature=0.2 # Low temperature ensures strict factual grounding.
+    transport="rest",
 )
 structured_llm = raw_llm.with_structured_output(RAGResponseEnvelope)
 
@@ -54,16 +53,32 @@ def retrieve_node(state: RAGState) -> Dict[str, Any]:
     return {"raw_candidates": candidates}
 
 # 3. Node: Cross-Encoder Re-ranking
-def rerank_node(state: RAGState) -> Dict[str, Any]:
+async def arerank_node(state: RAGState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     query = state["query"]
     candidates = state["raw_candidates"]
-    top_chunks = rerank_chunks(query, candidates, top_n=3)
+
+    # Offload the PyTorch CPU compute to a worker thread
+    top_chunks = await asyncio.to_thread(
+        rerank_chunks,
+        query,
+        candidates,
+        top_n=3
+    )
+
     print(f"[TIMING] rerank_node (cross-encoder re-ranking): {time.perf_counter() - t0:.2f}s")
-    return { "reranked_chunks": top_chunks }
+    return {"reranked_chunks": top_chunks}
+
+#def rerank_node(state: RAGState) -> Dict[str, Any]:
+#    t0 = time.perf_counter()
+#    query = state["query"]
+#    candidates = state["raw_candidates"]
+#    top_chunks = rerank_chunks(query, candidates, top_n=3)
+#    print(f"[TIMING] rerank_node (cross-encoder re-ranking): {time.perf_counter() - t0:.2f}s")
+#    return { "reranked_chunks": top_chunks }
 
 # 4. Node: Prompt Construction and Generation
-def generate_node(state: RAGState) -> Dict[str, Any]:
+async def generate_node(state: RAGState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     query = state["query"]
     chunks = state["reranked_chunks"]
@@ -77,30 +92,18 @@ def generate_node(state: RAGState) -> Dict[str, Any]:
             f"--- Context [{idx}] ---\n"
             f"Source: {c['source_file']}\n"
             f"Section: {c['header'] or 'General'}\n"
-            f"Content:\n{c['content'.strip()]}"
+            f"Content:\n{c['content'].strip()}"
         )
     formatted_context = "\n\n".join(context_blocks)
 
-    #system_instruction = (
-    #    "You are an expert technical documentation assistant for the Zustand state management library.\n"
-    #    "Answer the user's question accurately using ONLY the provided documentation context.\n"
-    #    "Always provide clear code snippets if applicable.\n"
-    #    "Cite the relevant source file or section when referencing APIs.\n"
-    #    "If the documentation does not contain enough information to answer the question, state that clearly."
-    #)
     system_instruction = (
         "You are an expert technical assistant for the Zustand state management library.\n"
         "Answer the user's question accurately using ONLY the provided documentation context blocks.\n"
         "Populate 'cited_indices' with the block numbers ([1], [2], etc.) that you utilized to answer.\n"
+        "Provide clear code examples when appropriate.\n"
         "If the context does not contain enough information to answer, state that clearly in the answer."
     )
 
-    #user_prompt = (
-    #    f"Context from Zustand Documentation:\n\n"
-    #    f"{formatted_context}\n\n"
-    #    f"User Question: {query}\n\n"
-    #    f"Helpful, grounded answer:"
-    #)
     user_prompt = (
         f"Context Blocks:\n\n{formatted_context}\n\n"
         f"User Question: {query}"
@@ -117,13 +120,9 @@ def generate_node(state: RAGState) -> Dict[str, Any]:
     ]
 
     # Model returns an instance of RAGResponseEnvelope
-    envelope: RAGResponseEnvelope = structured_llm.invoke(messages)
+    # NOTE: Changed 'invoke' to 'ainvoke', to support non-blocking async API call to Gemini.
+    envelope: RAGResponseEnvelope = await structured_llm.ainvoke(messages)
 
-    # Inspect raw response structure
-    #print("Type of response.content:", type(response.content))
-    #print("Raw content:", repr(response.content)[:300])
-    #print("Additional kwargs:", response.additional_kwargs)
-    #print("Response metadata:", response.response_metadata)
 
     #Map the returned integer indices back to chunk metadata
     resolved_citations = []
@@ -149,7 +148,7 @@ def generate_node(state: RAGState) -> Dict[str, Any]:
 # 5. Build and compile the graph.
 workflow = StateGraph(RAGState)
 workflow.add_node("retrieve", retrieve_node)
-workflow.add_node("rerank", rerank_node)
+workflow.add_node("rerank", arerank_node)
 workflow.add_node("generate", generate_node)
 
 workflow.add_edge(START, "retrieve")
