@@ -10,6 +10,7 @@ from typing import List, Dict, Any, TypedDict, Annotated, Literal
 from langgraph.graph import StateGraph, START, END
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage, HumanMessage
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from search import hybrid_search
 from rerank import rerank_chunks
@@ -17,9 +18,9 @@ from rerank import rerank_chunks
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 CONFIDENCE_THRESHOLD = 0.70
-MAX_RETRIES = 2
+MAX_RETRIES = 1 # Save on LLM calls.
+TOP_N_CHUNKS = 3
 COMMON_PINGS = {"ping", "pong", "test", "hello", "hi", "hey", "hola", "thanks", "thank you"}
-
 # =====================================================================
 # 0. Key Functions for Various Purposes
 # =====================================================================
@@ -46,6 +47,26 @@ def route_initial_intent(state: RAGState) -> str:
     if state.get("route_decision") in ("conversational", "out_of_scope"):
         return END
     return "retrieve_node"
+
+def is_rate_limit_error(exception: BaseException) -> bool:
+    """ Detects 429 RESOURCE_EXHAUSTED from Google Gemini API."""
+    err_str = str(exception).lower()
+    return "429" in err_str or "resource_exhausted" in err_str or "quota" in err_str
+
+@retry(
+    retry=retry_if_exception_type(Exception),
+    stop=stop_after_attempt(4),
+    wait=wait_exponential(multiplier=2, min=3, max=15),
+    reraise=True
+)
+def safe_llm_invoke(llm_runnable, prompt):
+    """Executes an LLM call with exponential backoff on 429 rate limit bursts."""
+    try:
+        return llm_runnable.invoke(prompt)
+    except Exception as e:
+        if is_rate_limit_error(e):
+            print(f"[RATE LIMIT] 429 encountered. Backing off before retrying...")
+        raise e
 
 # =====================================================================
 # 1. Schemas & Models
@@ -113,12 +134,24 @@ raw_llm = ChatGoogleGenerativeAI(
     model="gemini-3.6-flash",
     api_key=api_key,
     request_timeout=30.0,
-    max_retries=2
+    max_retries=1
 )
-evaluator_llm = raw_llm.with_structured_output(DocumentRelevanceEvaluation)
-rewriter_llm = raw_llm.with_structured_output(TargetedQueryRewrite)
+fast_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite",
+    api_key=api_key,
+    request_timeout=20.0,
+    max_retries=1
+)
+
+# Bind using Fast LLM
+router_llm = fast_llm.with_structured_output(RouteDecision)
+evaluator_llm = fast_llm.with_structured_output(DocumentRelevanceEvaluation)
+rewriter_llm = fast_llm.with_structured_output(TargetedQueryRewrite)
+
+#evaluator_llm = raw_llm.with_structured_output(DocumentRelevanceEvaluation)
+#rewriter_llm = raw_llm.with_structured_output(TargetedQueryRewrite)
 generator_llm = raw_llm.with_structured_output(RAGResponseEnvelope)
-router_llm = raw_llm.with_structured_output(RouteDecision)
+#raw_llm.with_structured_output(RouteDecision)
 
 # =====================================================================
 # 3. State Schema
@@ -179,7 +212,7 @@ def intent_guardrail_node(state: RAGState) -> Dict[str, Any]:
         HumanMessage(content=f"User Message: {query}")
     ]
 
-    decision: RouteDecision = router_llm.invoke(prompt)
+    decision: RouteDecision = safe_llm_invoke(router_llm, prompt) #router_llm.invoke(prompt)
     print(f"[TIMING] intent_guardrail_node: {time.perf_counter() - t0:.2f}s | Route: {decision.route}")
 
     if decision.route in ("conversational", "out_of_scope"):
@@ -222,7 +255,7 @@ def rerank_node(state: RAGState) -> Dict[str, Any]: #async removed
     top_chunks = rerank_chunks(
         query,
         candidates,
-        top_n=3
+        top_n=TOP_N_CHUNKS
     )
 
     print(f"[TIMING] rerank_node (cross-encoder re-ranking): {time.perf_counter() - t0:.2f}s")
@@ -243,9 +276,20 @@ def evaluate_documents_node(state: RAGState) -> Dict[str, Any]:
         SystemMessage(
             content=(
                 "You are an evaluator assessing whether retrieved documentation contains sufficient "
-                "factual information and API references to answer a user's question about Zustand.\n"
-                "Assign a relevance score from 0.0 to 1.0. If the context does not fully answer the "
-                "prompt, list the exact technical concepts or API signatures that are missing." 
+                "factual information and API references to answer a user's question about Zustand.\n\n"
+                "Evaluation Guidelines:\n"
+                "- Assign a relevance score from 0.0 to 1.0.\n"
+                "- Multi-Chunk Synthesis: Award 0.70 or higher if the retrieved chunks collectively "
+                "provide the necessary concepts, options, and syntax patterns to construct the answer, "
+                "even if no single chunk contains the exact combined example.\n"
+                "- Reserve scores below 0.70 strictly for cases where a critical API concept, option, "
+                "or configuration mechanism is genuinely absent from all retrieved snippets.\n"
+                "- If the context is insufficient, list the exact technical concepts or API signatures "
+                "that are missing."
+                #"You are an evaluator assessing whether retrieved documentation contains sufficient "
+                #"factual information and API references to answer a user's question about Zustand.\n"
+                #"Assign a relevance score from 0.0 to 1.0. If the context does not fully answer the "
+                #"prompt, list the exact technical concepts or API signatures that are missing." 
             )
         ),
         HumanMessage(
@@ -253,7 +297,7 @@ def evaluate_documents_node(state: RAGState) -> Dict[str, Any]:
         )
     ]
 
-    evaluation: DocumentRelevanceEvaluation = evaluator_llm.invoke(prompt)
+    evaluation: DocumentRelevanceEvaluation = safe_llm_invoke(evaluator_llm, prompt) #evaluator_llm.invoke(prompt)
 
     print(
         f"[TIMING] evaluate_documents_node: {time.perf_counter() - t0:.2f}s\n"
@@ -291,7 +335,7 @@ def rewrite_query_node(state: RAGState) -> Dict[str, Any]:
         ),
     ]
 
-    result: TargetedQueryRewrite = rewriter_llm.invoke(prompt)
+    result: TargetedQueryRewrite = safe_llm_invoke(rewriter_llm, prompt) #rewriter_llm.invoke(prompt)
 
     print(
         f"[TIMING] rewrite_query_node: {time.perf_counter() - t0:.2f}s\n"
@@ -346,7 +390,7 @@ def generate_node(state: RAGState) -> Dict[str, Any]:
     ]
 
     # Model returns an instance of RAGResponseEnvelope
-    envelope: RAGResponseEnvelope = generator_llm.invoke(messages)
+    envelope: RAGResponseEnvelope = safe_llm_invoke(generator_llm, messages) #generator_llm.invoke(messages)
 
 
     #Map the returned integer indices back to chunk metadata
@@ -449,3 +493,22 @@ rag_app = workflow.compile()
 #    print("\nCitations:")
 #    for cit in response["citations"]:
 #        print(f"  [{cit['citation_index']}] {cit['source_file']} -> {cit['header']}")
+
+# TODO:
+# 1) Ragas
+# Would allow us to tune hyperparameters such as:
+# - the 0.70 confidence threshold
+# - The rrf_k=60
+# - Top K
+# With Statistical Confidence!
+# ---
+# 2) Multi-turn Conversational Memory & State Persistence
+# ---
+# 3) Server-Sent Events (SSE) Streaming & Frontend Interface.
+#   Stream Graph Updates
+#   Stream the generated Markdown & TypeScript code chunks in real time once "generate_node" begins
+#   Build a responsive Chat Interface with:
+#   - A live timeline/stepper visualizing the CRAG loop's internal steps
+#   - Syntax-highlighted code blocks for TypeScript store definitions
+#   - Expandable citation cards showing the exact source markdown paths
+#     and headers used to construct the answer.

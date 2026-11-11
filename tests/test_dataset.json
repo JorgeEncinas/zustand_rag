@@ -1,0 +1,32 @@
+[
+  {
+    "user_input": "How do I create a basic store with an increment action in Zustand?",
+    "reference": "Use the create function from 'zustand'. Define state and actions inside the creator function using set to update values, e.g. const useStore = create((set) => ({ count: 0, inc: () => set((state) => ({ count: state.count + 1 })) })).",
+    "expected_files": ["docs/learn/getting-started/introduction.md"]
+  },
+  {
+    "user_input": "How do I make state persist after a page refresh in the browser?",
+    "reference": "Import the persist middleware from 'zustand/middleware'. Wrap the store creator with persist(..., { name: 'unique-storage-key' }). By default it persists state into localStorage.",
+    "expected_files": ["docs/reference/integrations/persisting-store-data.md", "docs/learn/guides/beginner-typescript.md"]
+  },
+  {
+    "user_input": "How can I read state or call actions outside of a React component in vanilla JavaScript?",
+    "reference": "Zustand stores created with create expose vanilla methods on the hook instance directly: useStore.getState() reads state, useStore.setState() updates state, and useStore.subscribe() listens for changes.",
+    "expected_files": ["docs/learn/getting-started/introduction.md"]
+  },
+  {
+    "user_input": "How do I use immer middleware with TypeScript in Zustand?",
+    "reference": "Import immer from 'zustand/middleware/immer'. Wrap your state creator with immer(...). In TypeScript, curried create is used: create<T>()(immer((set) => ...)). This allows mutative state updates directly.",
+    "expected_files": ["docs/learn/guides/typescript.md", "docs/learn/guides/immer.md"]
+  },
+  {
+    "user_input": "How do I reset a store to its initial state?",
+    "reference": "Store the initial state object in a variable outside create, and expose a reset action that calls set(initialState) or an explicit reset helper function.",
+    "expected_files": ["docs/learn/guides/reset-state.md"]
+  },
+  {
+    "user_input": "How do I configure Redux Toolkit slice reducers with configureStore?",
+    "reference": "This question is out of scope for Zustand. Zustand does not use Redux Toolkit or configureStore; it uses standalone create hooks without reducer boilerplate.",
+    "expected_files": []
+  }
+]

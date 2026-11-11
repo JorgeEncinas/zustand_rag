@@ -48,7 +48,8 @@ async def lifespan(app: FastAPI):
             "unanswered_aspects": [],
             "raw_candidates": [],
             "reranked_chunks": [],
-            "final_response": {}
+            "final_response": {},
+            "route_decision": "retrieve_docs"
         })
         elapsed = time.perf_counter() - t0
         print(f"Pipeline ready! Warm-up completed in {elapsed:.2f}s")
