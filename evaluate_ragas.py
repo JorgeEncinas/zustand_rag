@@ -2,7 +2,11 @@ import os
 import json
 import time
 from typing import List, Dict, Any
-from datasets import Dataset
+from pydantic import BaseModel, Field
+import pandas as pd
+
+from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from ragas import evaluate
 from ragas.metrics import (
@@ -19,20 +23,49 @@ from langchain_google_genai import (
 # Import your compiled LangGraph app
 from graph import rag_app
 
+# 0. Structured Evaluator Schema ---
+class RagasEvaluation(BaseModel):
+    faithfulness: float = Field(
+        ge=0.0, le=1.0,
+        description=(
+            "1.0 if all claims in the response are grounded in the retrieved contexts. "
+            "Penalize if claims are ungrounded or hallucinated."
+        )
+    )
+    answer_relevancy: float = Field(
+        ge=0.0, le=1.0,
+        description=(
+            "1.0 if the response directly and completely answers the user "
+            "question without extraneous fluff."
+        )
+    )
+    context_recall: float = Field(
+        ge=0.0, le=1.0,
+        description="1.0 if the retrieved contexts contain all the necessary "
+        "ground-truth facts present in the reference answer."
+    )
+    context_precision: float = Field(
+        ge=0.0, le=1.0,
+        description="1.0 if the most relevant chunks are prioritized at the top of the context list without noise."
+    )
+    critique: str = Field(description="Brief assessment of the scores.")
+    
+
 # 1. Initialize Judge Models for Ragas
 # Ragas uses an LLM to JUDGE FAITHFULNESS/RELEVANCE;
 # and an Embedding Model for SEMANTIC SIMILARITY.
-evaluator_llm = ChatGoogleGenerativeAI(
+judge_raw_llm = ChatGoogleGenerativeAI(
     model="gemini-3.6-flash",
     api_key=os.environ["GEMINI_API_KEY"],
     request_timeout=60.0,
     max_retries=2   
 )
+judge_llm = judge_raw_llm.with_structured_output(RagasEvaluation)
 
-evaluator_embeddings = GoogleGenerativeAIEmbeddings(
-    model="models/text-embedding-004",
-    google_api_key=os.environ["GEMINI_API_KEY"]
-)
+#evaluator_embeddings = GoogleGenerativeAIEmbeddings(
+#    model="models/text-embedding-004",
+#    google_api_key=os.environ["GEMINI_API_KEY"]
+#)
 
 def run_pipeline(query: str) -> Dict[str, Any]:
     """Runs a single query through the CRAG graph and extracts Ragas inputs."""
@@ -83,73 +116,81 @@ def run_pipeline(query: str) -> Dict[str, Any]:
         "final_relevance_score": score
     }
 
+# 3. Metric Evaluation Step.
+def evaluate_sample(query: str, response: str, contexts: List[str], reference: str) -> RagasEvaluation:
+    context_str = "\n\n---\n\n".join(contexts) if contexts else "NO CONTEXT RETRIEVED (Handled by guardrail/fallback)"
+
+    prompt = [
+        SystemMessage(
+            content=(
+                "You are an impartial benchmark judge evaluating a Retrieval-Augmented Generation (RAG) system.\n"
+                "Evaluate the system's performance across four criteria on a 0.0 to 1.0 scale:\n"
+                "1. Faithfulness: Is the response factually grounded ONLY in the retrieved contexts?\n"
+                "2. Answer Relevancy: Does the response directly address the user's question?\n"
+                "3. Context Recall: Do the retrieved contexts cover the reference ground-truth answer?\n"
+                "4. Context Precision: Are the retrieved snippets concise and free of irrelevant noise?"
+            )
+        ),
+        HumanMessage(
+            content=(
+                f"User Question:\n{query}\n\n"
+                f"Retrieved Contexts:\n{context_str}\n\n"
+                f"Generated Response:\n{response}\n\n"
+                f"Ground-Truth Reference:\n{reference}"
+            )
+        ),
+    ]
+
+    return judge_llm.invoke(prompt)
+
+# 4. Main Runner ---
 def main():
-    with open("tests/test_dataset.json", "r") as f:
+    test_path = "tests/test_dataset.json"
+    with open(test_path, "r") as f:
         samples = json.load(f)
 
-    user_inputs = []
-    responses = []
-    retrieved_contexts = []
-    references = []
-    metadata_logs = []
-
+    records = []
     print(f"--- Running {len(samples)} Benchmark Queries through CRAG Pipeline ---")
 
     for i, item in enumerate(samples):
         query = item["user_input"]
+        reference = item["reference"]
         print(f"\n[{i+1}/{len(samples)}] Query: '{query}'")
         t0 = time.perf_counter()
 
         output = run_pipeline(query)
         duration = time.perf_counter() - t0
 
-        user_inputs.append(query)
-        responses.append(output["answer"])
-        retrieved_contexts.append(output["contexts"])
-        references.append(item["reference"])
-
-        metadata_logs.append({
-            "query": query,
-            "duration": round(duration, 2),
-            "retries": output["retries"],
-            "score": output["final_relevance_score"]
-        })
         print((
             f"    Done in {duration:.2f}s\n"
             f"Retries: {output['retries']}\n"
             f"Score: {output['final_relevance_score']:.2f}"
         ))
 
-    # Build HuggingFace Dataset
-    dataset_dict = {
-        "user_input": user_inputs,
-        "response": responses,
-        "retrieved_contexts": retrieved_contexts,
-        "reference": references
-    }
-    eval_dataset = Dataset.from_dict(dataset_dict)
+        eval_result: RagasEvaluation = evaluate_sample(
+            query=query,
+            response=output["answer"],
+            contexts=output["contexts"],
+            reference=reference
+        )
 
-    print("\n--- Running Ragas Evaluation Metrics ---")
-    results = evaluate(
-        dataset=eval_dataset,
-        metrics=[
-            faithfulness,
-            answer_relevancy,
-            context_precision,
-            context_recall
-        ],
-        llm=evaluator_llm,
-        embeddings=evaluator_embeddings
-    )
+        records.append({
+            "query":query,
+            "faithfulness": eval_result.faithfulness,
+            "answer_relevancy": eval_result.answer_relevancy,
+            "context_recall": eval_result.context_recall,
+            "retries": output["retries"],
+            "relevance_score": output["relevance_score"],
+            "duration_sec": round(duration, 2),
+            "critique": eval_result.critique
+        })
+
+
+    df = pd.DataFrame(records)
 
     print("\n" + "=" * 50)
     print("CRAG BENCHMARK RESULTS")
     print("=" * 50)
-    df = results.to_pandas()
-
-    # Merge execution metadata for scannability
-    for key in ["duration", "retries", "score"]:
-        df[key] = [m[key] for m in metadata_logs]
 
     print(df[
         [
