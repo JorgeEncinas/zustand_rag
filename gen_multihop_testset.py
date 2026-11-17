@@ -17,6 +17,8 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from dotenv import load_dotenv
 load_dotenv()
+from net_patch import force_ipv4
+force_ipv4()
 
 TEST_FILENAME = "test_multihop_synthetic.json"
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -39,7 +41,7 @@ def is_transient_error(exc: BaseException) -> bool:
     msg = str(exc).lower()
     return any(
         k in msg
-        for k in ("429", "resource_exhausted", "quota", "timeout", "503")
+        for k in ("429", "resource_exhausted", "quota", "timeout", "503", "504", "deadline")
     )
 
 @retry(
@@ -55,14 +57,50 @@ def is_transient_error(exc: BaseException) -> bool:
 def invoke_generator(prompt: List) -> SyntheticSample:
     return llm.invoke(prompt)
 
-llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash",
+def save_checkpoint(dataset: list, output_path: str):
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(dataset, f, indent=2)
+
+primary_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.8-flash",
     api_key=api_key,
-    request_timeout=45.0,
-    max_retries=1
+    thinking_level="minimal",
+    request_timeout=60.0, #Increased from 45.0 seconds.
+    max_retries=2,
+    #thinking_level="low"
 ).with_structured_output(
     SyntheticSample,
     method="json_schema"
+)
+
+lite_fallback_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite",
+    api_key=api_key,
+    thinking_level="minimal",
+    request_timeout=60.0,
+    max_retries=2,
+).with_structured_output(
+    SyntheticSample,
+    method="json_schema"
+)
+
+gen4_fallback_llm = ChatGoogleGenerativeAI(
+    model="gemini-4-hydrogen",
+    api_key=api_key,
+    thinking_level="low",
+    request_timeout=60.0,
+    max_retries=2,
+).with_structured_output(
+    SyntheticSample,
+    method="json_schema"
+)
+
+llm = primary_llm.with_fallbacks(
+    [
+        lite_fallback_llm,
+        gen4_fallback_llm
+    ]
 )
 
 STYLES = [
@@ -165,6 +203,7 @@ def generate_multihop_testset(
                     "user_input": sample.user_input,
                     "reference": sample.reference
                 })
+                save_checkpoint(dataset, output_path)
                 print(f"[Single {idx}/{num_single_hop}] {sample.user_input}")
 
             # 3. Generate Multi-Hop Cross-Document Samples
@@ -210,6 +249,7 @@ def generate_multihop_testset(
                     "user_input": sample.user_input,
                     "reference": sample.reference
                 })
+                save_checkpoint(dataset, output_path)
                 print(f"[Multi {idx}/{num_multi_hop}] ({file_a} + {file_b})\n    Q: {sample.user_input}")
 
     # 4. Append negative / out-of-scope guardrail cases

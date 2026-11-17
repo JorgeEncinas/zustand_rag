@@ -8,11 +8,17 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
-
-
 from langchain_google_genai import (
     ChatGoogleGenerativeAI
 )
+
+from dotenv import load_dotenv
+load_dotenv()
+from net_patch import force_ipv4
+force_ipv4()
+api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+TEST_FILENAME = "test_multihop_synthetic.json"
 
 # Import your compiled LangGraph app
 from graph import rag_app
@@ -72,7 +78,7 @@ def is_transient_error(exc: BaseException) -> bool:
     msg = str(exc).lower()
     return any(
         k in msg
-        for k in ("429", "resource_exhausted", "quota", "timeout", "503")
+        for k in ("429", "resource_exhausted", "quota", "timeout", "503", "504", "deadline")
     )
 
 @retry(
@@ -82,18 +88,52 @@ def is_transient_error(exc: BaseException) -> bool:
     reraise=True
 )
 def invoke_judge(prompt):
-    return judge_llm.invoke(prompt)
+    return llm.invoke(prompt)
 
 # --- Initialize Judge Models for Ragas ---
 # Ragas uses an LLM to JUDGE FAITHFULNESS/RELEVANCE;
 # and an Embedding Model for SEMANTIC SIMILARITY.
-judge_raw_llm = ChatGoogleGenerativeAI(
-    model="gemini-3.6-flash",
-    api_key=os.environ["GEMINI_API_KEY"],
-    request_timeout=45.0,
-    max_retries=1
+primary_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.8-flash",
+    api_key=api_key,
+    thinking_level="minimal",
+    request_timeout=60.0, #Increased from 45.0 seconds.
+    max_retries=2,
+    #thinking_level="low"
+).with_structured_output(
+    AtomicRAGJudge,
+    method="json_schema"
 )
-judge_llm = judge_raw_llm.with_structured_output(AtomicRAGJudge, method="json_schema")
+
+lite_fallback_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite",
+    api_key=api_key,
+    thinking_level="minimal",
+    request_timeout=60.0,
+    max_retries=2,
+).with_structured_output(
+    AtomicRAGJudge,
+    method="json_schema"
+)
+
+gen4_fallback_llm = ChatGoogleGenerativeAI(
+    model="gemini-4-hydrogen",
+    api_key=api_key,
+    thinking_level="low",
+    request_timeout=60.0,
+    max_retries=2,
+).with_structured_output(
+    AtomicRAGJudge,
+    method="json_schema"
+)
+
+llm = primary_llm.with_fallbacks(
+    [
+        lite_fallback_llm,
+        gen4_fallback_llm
+    ]
+)
+
 
 # --- PART 3: Deterministic Metric Computation ---
 def compute_scores(audit: AtomicRAGJudge) -> Dict[str, float]:
@@ -102,7 +142,7 @@ def compute_scores(audit: AtomicRAGJudge) -> Dict[str, float]:
         if audit.claims else 1.0
     )
     relevancy_base = (
-        sum(audit.sub_questions_addressed) / len(audit.sub_questions.addressed)
+        sum(audit.sub_questions_addressed) / len(audit.sub_questions_addressed)
         if audit.sub_questions_addressed else 1.0
     )
     answer_relevancy = relevancy_base * (
@@ -135,8 +175,8 @@ def compute_scores(audit: AtomicRAGJudge) -> Dict[str, float]:
 def run_pipeline(query: str) -> Dict[str, Any]:
     """Runs a single query through the CRAG graph and extracts Ragas inputs."""
     initial_state = {
-        "original_query": "ping",
-        "current_query": "ping",
+        "original_query": "query",
+        "current_query": "query",
         "retry_count": 0,
         "relevance_score": 0.0,
         "unanswered_aspects": [],
@@ -156,8 +196,6 @@ def run_pipeline(query: str) -> Dict[str, Any]:
     )
 
     retries = final_resp.get(
-        "final_response", {}
-    ).get(
         "evaluation", {}
     ).get(
         "retries", 0
@@ -230,7 +268,7 @@ def evaluate_sample(
 
 # 4. Main Benchmark Runner ---
 def main():
-    test_path = "tests/test_dataset.json"
+    test_path = f"tests/{TEST_FILENAME}"
     with open(test_path, "r", encoding="utf-8") as f:
         samples = json.load(f)
 
@@ -261,14 +299,14 @@ def main():
 
         records.append({
             "query":query,
-            "faithfulness": eval_result.faithfulness,
-            "answer_relevancy": eval_result.answer_relevancy,
-            "context_recall": eval_result.context_recall,
+            "faithfulness": eval_result["faithfulness"],
+            "answer_relevancy": eval_result["answer_relevancy"],
+            "context_recall": eval_result["context_recall"],
             "context_precision": eval_result["context_precision"],
             "retries": output["retries"],
             "internal_score": output["final_relevance_score"],
             "duration_sec": round(duration, 2),
-            "critique": eval_result.critique
+            "critique": eval_result["critique"]
         })
 
 

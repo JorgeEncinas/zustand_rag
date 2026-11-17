@@ -1,0 +1,58 @@
+[
+  {
+    "user_input": "What other state management libraries is Zustand compared against in the documentation?",
+    "reference": "Zustand is compared against Redux, Valtio, Jotai, and Recoil."
+  },
+  {
+    "user_input": "How is the counter component set up to use a context provider in the example?",
+    "reference": "The Counter component is wrapped inside a CounterStoreProvider within the CounterWithContext component."
+  },
+  {
+    "user_input": "When using personStore.getState().setPerson to update a single form field like firstName, do I need to manually copy the remaining existing properties into the new object?",
+    "reference": "No, you do not need to copy every property separately because the set function performs a shallow merge by default."
+  },
+  {
+    "user_input": "What is the primary difference in the state model between Zustand and Jotai?",
+    "reference": "The major difference is that Zustand uses a single store, whereas Jotai consists of primitive atoms that can be composed together."
+  },
+  {
+    "user_input": "How do I initialize a vanilla Zustand store with default initial state in a Next.js application?",
+    "reference": "You can initialize a store using createStore from 'zustand/vanilla' by defining your state and actions types, setting up a defaultInitState object, and creating a factory function like createCounterStore that accepts an initial state defaulting to defaultInitState."
+  },
+  {
+    "user_input": "How do I set up TypeScript for Jest?",
+    "reference": "You can set up TypeScript for Jest by following the installation guide at https://kulshekhar.github.io/ts-jest/docs/getting-started/installation."
+  },
+  {
+    "user_input": "How can I combine store persistence filtering so that only specific state fields are saved, while also hiding certain internal actions from my debugging timeline using regex patterns?",
+    "reference": "You can combine the persist middleware's partialize option (e.g., using Object.fromEntries or returning a specific object like { foo: state.foo }) to choose which state fields are saved to storage, and apply the devtools middleware with the actionsDenylist option (passing an array of regex patterns like ['internal/.*'] or a single regex string) to filter out and hide internal or sensitive actions from the Redux DevTools timeline."
+  },
+  {
+    "user_input": "When using `PositionStoreProvider` to scope state for multiple component instances like `MovingDot`, how can we use composable middleware such as `persist` or `combine` to extend the store behavior and persist its state or infer types?",
+    "reference": "To extend a Zustand store that is provided via a React context provider pattern like `PositionStoreProvider`, you can wrap or apply composable middleware functions (such as `persist`, `devtools`, `redux`, `immer`, `combine`, or `subscribeWithSelector`) directly during the creation of the vanilla store instance before passing it down through the context."
+  },
+  {
+    "user_input": "How do I create a Zustand store factory using createStore with a React context provider, and then bind components using the resulting store hook to select state and trigger re-renders?",
+    "reference": "To achieve this, first create a store creator function using createStore (such as createCounterStore) and wrap it in a factory function that manages a Map of store instances. Next, create a React Context and a Provider component (like CounterStoresProvider) that initializes this Map using useState and passes it down via a Context Provider. Finally, consume the store within your components by accessing the store instance via context, binding it to a custom hook (similar to useStore), and selecting specific state slices so components re-render only when that state changes."
+  },
+  {
+    "user_input": "I am organizing my TypeScript app using the slices pattern to combine multiple smaller state creators into one bounded store, but I need to use the replace flag inside one of my slice actions. How should I call the state replacement method to avoid type errors when using the replace flag?",
+    "reference": "When combining slices into a bounded store, you can trigger a state update with the replace flag set to true by providing a complete state object (e.g., store.setState({ key: 'value' }, true)). Passing an incomplete state object with replace set to true, such as store.setState({}, true), is invalid and will cause a type error. If the replace value is dynamic, you can use a workaround by annotating the replace parameter with the parameters of the setState function."
+  },
+  {
+    "user_input": "I am working on a Next.js application where I wrap my root layout children with a custom store provider, but I also want to sync my store with the URL's query string using a third-party library. Which extension or middleware from the community libraries list should I use to achieve this querystring synchronization?",
+    "reference": "You should use zustand-querystring, which is a community middleware that syncs the Zustand store with the querystring."
+  },
+  {
+    "user_input": "I am building the Tic-Tac-Toe game from the tutorial and need to persist the board state across app restarts in a React Native environment using a fast storage adapter. Which community storage adapter should I use with the persist middleware for this, and what helper function from the tutorial determines if the game has ended in a draw based on the squares and turns?",
+    "reference": "You should use 'zustand-mmkv-storage' (a fast, lightweight MMKV storage adapter for Zustand persist middleware in React Native). To determine if the game is a draw, use the calculateStatus function combined with calculateTurns, where calculateStatus returns 'Draw' if (!winner && !turns)."
+  },
+  {
+    "user_input": "How do I configure Redux Toolkit slice reducers with configureStore?",
+    "reference": "Out of scope for Zustand. Zustand does not use Redux Toolkit or configureStore."
+  },
+  {
+    "user_input": "How do I set up Vuex mutations and getters in a Vue 3 app?",
+    "reference": "Out of scope for Zustand. Zustand is a state management library for React/vanilla JS, not Vuex."
+  }
+]

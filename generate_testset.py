@@ -17,7 +17,13 @@ from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage, HumanMessage
 
-TEST_FILENAME = "test_synthetic.json"
+from dotenv import load_dotenv
+load_dotenv()
+from net_patch import force_ipv4
+force_ipv4()
+api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+TEST_FILENAME = "test_multihop_synthetic.json"
 
 class SyntheticSample(BaseModel):
     user_input: str = Field(
@@ -33,9 +39,12 @@ class SyntheticSample(BaseModel):
         )
     )
 
+def invoke_generator(prompt: List) -> SyntheticSample:
+    return llm.invoke(prompt)
+
 llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash",
-    api_key=os.environ["GEMINI_API_KEY"],
+    api_key=api_key,
 ).with_structured_output(
     SyntheticSample,
     method="json_schema"
