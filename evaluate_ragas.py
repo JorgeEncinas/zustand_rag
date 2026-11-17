@@ -1,71 +1,136 @@
 import os
 import json
 import time
+import pandas as pd
 from typing import List, Dict, Any
 from pydantic import BaseModel, Field
-import pandas as pd
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from ragas import evaluate
-from ragas.metrics import (
-    faithfulness,
-    answer_relevancy,
-    context_precision,
-    context_recall
-)
+
 from langchain_google_genai import (
-    ChatGoogleGenerativeAI,
-    GoogleGenerativeAIEmbeddings
+    ChatGoogleGenerativeAI
 )
 
 # Import your compiled LangGraph app
 from graph import rag_app
 
-# 0. Structured Evaluator Schema ---
-class RagasEvaluation(BaseModel):
-    faithfulness: float = Field(
-        ge=0.0, le=1.0,
+# --- PART 1: Atomic Decomposition Schema (No Scalar Grade Inflation) ---
+class ClaimAudit(BaseModel):
+    statement: str = Field(
         description=(
-            "1.0 if all claims in the response are grounded in the retrieved contexts. "
-            "Penalize if claims are ungrounded or hallucinated."
+            "An individual factual claim or TypeScript/JavaScript "
+            " API usage in the response."
         )
     )
-    answer_relevancy: float = Field(
-        ge=0.0, le=1.0,
-        description=(
-            "1.0 if the response directly and completely answers the user "
-            "question without extraneous fluff."
-        )
+    supported_by_context: bool = Field(
+        description="True ONLY if explicitly backed by the retrieved chunks."
     )
-    context_recall: float = Field(
-        ge=0.0, le=1.0,
-        description="1.0 if the retrieved contexts contain all the necessary "
-        "ground-truth facts present in the reference answer."
-    )
-    context_precision: float = Field(
-        ge=0.0, le=1.0,
-        description="1.0 if the most relevant chunks are prioritized at the top of the context list without noise."
-    )
-    critique: str = Field(description="Brief assessment of the scores.")
-    
 
-# 1. Initialize Judge Models for Ragas
+class AtomicRAGJudge(BaseModel):
+    claims: List[ClaimAudit] = Field(
+        description=(
+            "Decompose the generated response into atomic factual/code "
+            "claims and verify each against retrieved contexts"
+        )
+    )
+    sub_questions_addressed: List[bool] = Field(
+        description=(
+            "For each distinct part of the user's query, "
+            "True if directly answered."
+        )
+    )
+    reference_facts_found: List[bool] = Field(
+        description=(
+            "For each key fact in the ground-truth reference, "
+            "True if present in the retrieved contexts."
+        )
+    )
+    top_chunks_relevant: List[bool] = Field(
+        description=(
+            "For each retrieved chunk in order, "
+            "True if it directly helps answer the user's question."
+        )
+    )
+    has_off_topic_bloat: bool = Field(
+        description=(
+            "True if the response contains substantial "
+            "unrequested boilerplate."
+        )
+    )
+    critique: str = Field(
+        description=(
+            "Concise diagnosis of any retrieval or "
+            "generation gaps."
+        )
+    )
+
+# --- PART 2: Rate-Limited Judge Client ---
+def is_transient_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(
+        k in msg
+        for k in ("429", "resource_exhausted", "quota", "timeout", "503")
+    )
+
+@retry(
+    retry=retry_if_exception(is_transient_error),
+    stop=stop_after_attempt(5),
+    wait=wait_exponential(multiplier=2, min=4, max=20),
+    reraise=True
+)
+def invoke_judge(prompt):
+    return judge_llm.invoke(prompt)
+
+# --- Initialize Judge Models for Ragas ---
 # Ragas uses an LLM to JUDGE FAITHFULNESS/RELEVANCE;
 # and an Embedding Model for SEMANTIC SIMILARITY.
 judge_raw_llm = ChatGoogleGenerativeAI(
     model="gemini-3.6-flash",
     api_key=os.environ["GEMINI_API_KEY"],
-    request_timeout=60.0,
-    max_retries=2   
+    request_timeout=45.0,
+    max_retries=1
 )
-judge_llm = judge_raw_llm.with_structured_output(RagasEvaluation)
+judge_llm = judge_raw_llm.with_structured_output(AtomicRAGJudge, method="json_schema")
 
-#evaluator_embeddings = GoogleGenerativeAIEmbeddings(
-#    model="models/text-embedding-004",
-#    google_api_key=os.environ["GEMINI_API_KEY"]
-#)
+# --- PART 3: Deterministic Metric Computation ---
+def compute_scores(audit: AtomicRAGJudge) -> Dict[str, float]:
+    faithfulness = (
+        sum(c.supported_by_context for c in audit.claims) / len(audit.claims)
+        if audit.claims else 1.0
+    )
+    relevancy_base = (
+        sum(audit.sub_questions_addressed) / len(audit.sub_questions.addressed)
+        if audit.sub_questions_addressed else 1.0
+    )
+    answer_relevancy = relevancy_base * (
+        0.85 if audit.has_off_topic_bloat else 1.0
+    )
+
+    context_recall = (
+        sum(audit.reference_facts_found) / len(audit.reference_facts_found)
+        if audit.reference_facts_found else 1.0
+    )
+    # Precision@K weighted by rank position (Ragas Context Precision Formula)
+    if audit.top_chunks_relevant and any(audit.top_chunks_relevant):
+        precisions_at_k = []
+        hits = 0
+        for idx, is_rel in enumerate(audit.top_chunks_relevant, start=1):
+            if is_rel:
+                hits += 1
+                precisions_at_k.append(hits / idx)
+        context_precision = sum(precisions_at_k) / hits
+    else:
+        context_precision = 1.0 if not audit.reference_facts_found else 0.0
+    
+    return {
+        "faithfulness": round(faithfulness, 3),
+        "answer_relevancy": round(answer_relevancy, 3),
+        "context_recall": round(context_recall, 3),
+        "context_precision": round(context_precision, 3)
+    }
 
 def run_pipeline(query: str) -> Dict[str, Any]:
     """Runs a single query through the CRAG graph and extracts Ragas inputs."""
@@ -83,13 +148,14 @@ def run_pipeline(query: str) -> Dict[str, Any]:
 
     result = rag_app.invoke(initial_state)
 
-    answer = result.get(
+    final_resp = result.get(
         "final_response", {}
-    ).get(
+    )
+    answer = final_resp.get(
         "answer", ""
     )
 
-    retries = result.get(
+    retries = final_resp.get(
         "final_response", {}
     ).get(
         "evaluation", {}
@@ -117,18 +183,32 @@ def run_pipeline(query: str) -> Dict[str, Any]:
     }
 
 # 3. Metric Evaluation Step.
-def evaluate_sample(query: str, response: str, contexts: List[str], reference: str) -> RagasEvaluation:
-    context_str = "\n\n---\n\n".join(contexts) if contexts else "NO CONTEXT RETRIEVED (Handled by guardrail/fallback)"
+def evaluate_sample(
+    query: str,
+    response: str,
+    contexts: List[str],
+    reference: str
+) -> Dict[str, Any]:
+    if contexts:
+        numbered_chunks = [
+            f"[Chunk {idx}]\n{text}"
+            for idx, text in enumerate(contexts, start=1)
+        ]
+        context_str = "\n\n---\n\n".join(numbered_chunks)
+    else:
+        context_str = "NO CONTEXT RETRIEVED (Handled by guardrail/fallback)."
 
     prompt = [
         SystemMessage(
             content=(
-                "You are an impartial benchmark judge evaluating a Retrieval-Augmented Generation (RAG) system.\n"
-                "Evaluate the system's performance across four criteria on a 0.0 to 1.0 scale:\n"
-                "1. Faithfulness: Is the response factually grounded ONLY in the retrieved contexts?\n"
-                "2. Answer Relevancy: Does the response directly address the user's question?\n"
-                "3. Context Recall: Do the retrieved contexts cover the reference ground-truth answer?\n"
-                "4. Context Precision: Are the retrieved snippets concise and free of irrelevant noise?"
+                "You are an impartial benchmark judge auditing a Zustand documentation RAG system.\n"
+                "Decompose the outputs strictly according to the schema:\n"
+                "- claims: Break the Generated Response into individual factual/code statements. "
+                "Mark supported_by_context=True ONLY if explicitly backed by Retrieved Contexts "
+                "(if no context was retrieved and the response politely declines out-of-scope queries, mark True).\n"
+                "- sub_questions_addressed: Check each distinct question/constraint in User Question.\n"
+                "- reference_facts_found: Check each key technical fact in Ground-Truth Reference against Retrieved Contexts.\n"
+                "- top_chunks_relevant: Evaluate each numbered [Chunk N] in Retrieved Contexts in exact order."
             )
         ),
         HumanMessage(
@@ -141,33 +221,38 @@ def evaluate_sample(query: str, response: str, contexts: List[str], reference: s
         ),
     ]
 
-    return judge_llm.invoke(prompt)
+    audit: AtomicRAGJudge = invoke_judge(prompt)
+    scores = compute_scores(audit)
+    return {
+        **scores,
+        "critique": audit.critique
+    }
 
-# 4. Main Runner ---
+# 4. Main Benchmark Runner ---
 def main():
     test_path = "tests/test_dataset.json"
-    with open(test_path, "r") as f:
+    with open(test_path, "r", encoding="utf-8") as f:
         samples = json.load(f)
 
     records = []
     print(f"--- Running {len(samples)} Benchmark Queries through CRAG Pipeline ---")
 
-    for i, item in enumerate(samples):
+    for i, item in enumerate(samples, start=1):
         query = item["user_input"]
         reference = item["reference"]
-        print(f"\n[{i+1}/{len(samples)}] Query: '{query}'")
+        print(f"\n[{i}/{len(samples)}] Query: '{query}'")
+        
         t0 = time.perf_counter()
-
         output = run_pipeline(query)
         duration = time.perf_counter() - t0
 
         print((
-            f"    Done in {duration:.2f}s\n"
+            f"    Graph done in {duration:.2f}s\n"
             f"Retries: {output['retries']}\n"
-            f"Score: {output['final_relevance_score']:.2f}"
+            f"Internal Eval Score: {output['final_relevance_score']:.2f}"
         ))
 
-        eval_result: RagasEvaluation = evaluate_sample(
+        eval_result: Dict[str, Any] = evaluate_sample(
             query=query,
             response=output["answer"],
             contexts=output["contexts"],
@@ -179,8 +264,9 @@ def main():
             "faithfulness": eval_result.faithfulness,
             "answer_relevancy": eval_result.answer_relevancy,
             "context_recall": eval_result.context_recall,
+            "context_precision": eval_result["context_precision"],
             "retries": output["retries"],
-            "relevance_score": output["relevance_score"],
+            "internal_score": output["final_relevance_score"],
             "duration_sec": round(duration, 2),
             "critique": eval_result.critique
         })
@@ -194,19 +280,27 @@ def main():
 
     print(df[
         [
-            "user_input", "faithfulness",
-            "answer_relevancy", "context_recall",
-            "retries", "duration"
+            "query",
+            "faithfulness",
+            "answer_relevancy",
+            "context_recall",
+            "context_precision",
+            "retries",
+            "internal_score",
+            "duration_sec"
         ]
     ])
     print("-" * 50)
     print("Averages:")
     print(df[
         [
-            "faithfulness", "answer_relevancy",
-            "context_precision", "context_recall"
+            "faithfulness",
+            "answer_relevancy",
+            "context_precision",
+            "context_recall",
+            "duration_sec"
         ]
-    ].mean())
+    ].mean().round(3))
     print("=" * 50)
 
     # Save to disk
