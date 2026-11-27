@@ -5,3 +5,6 @@ repo_zustand/
 .env
 deprecated.py
 dp_server.py
+dp_eval_ragas.py
+dp_search.py
+dp_evaluate_ragas.py

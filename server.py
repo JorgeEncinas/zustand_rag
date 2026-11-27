@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
         # model.encode("warmup", normalize_embeddings=True)
 
         # NOTE: This warmup will cause trouble, because it's not a real query, so the model can't yield results that it considers relevant
+        # I added a graph node that catches some words and determines intent, so now it may not be that much of a problem.
         rag_app.invoke({
             "original_query": "ping",
             "current_query": "ping",

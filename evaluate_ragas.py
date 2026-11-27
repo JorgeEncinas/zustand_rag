@@ -19,6 +19,7 @@ force_ipv4()
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 TEST_FILENAME = "test_multihop_synthetic.json"
+TEST_RESULTS_FILENAME = "benchmark_results.csv"
 
 # Import your compiled LangGraph app
 from graph import rag_app
@@ -96,7 +97,7 @@ def invoke_judge(prompt):
 primary_llm = ChatGoogleGenerativeAI(
     model="gemini-3.8-flash",
     api_key=api_key,
-    thinking_level="minimal",
+    thinking_level="low",
     request_timeout=60.0, #Increased from 45.0 seconds.
     max_retries=2,
     #thinking_level="low"
@@ -108,7 +109,7 @@ primary_llm = ChatGoogleGenerativeAI(
 lite_fallback_llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite",
     api_key=api_key,
-    thinking_level="minimal",
+    thinking_level="low",
     request_timeout=60.0,
     max_retries=2,
 ).with_structured_output(
@@ -175,8 +176,8 @@ def compute_scores(audit: AtomicRAGJudge) -> Dict[str, float]:
 def run_pipeline(query: str) -> Dict[str, Any]:
     """Runs a single query through the CRAG graph and extracts Ragas inputs."""
     initial_state = {
-        "original_query": "query",
-        "current_query": "query",
+        "original_query": query,
+        "current_query": query,
         "retry_count": 0,
         "relevance_score": 0.0,
         "unanswered_aspects": [],
@@ -212,12 +213,29 @@ def run_pipeline(query: str) -> Dict[str, Any]:
         chunk["content"] if isinstance(chunk, dict) else chunk[3] #Since the fourth entry should be the content.
         for chunk in result.get("reranked_chunks", [])
     ]
+    print(f"[EVALUATION] Chunks: \n\n {contexts}")
+
+    # NEW: Get sparse and semantic hits
+    # Semantic Search is more likely to always hit "fetch_k"
+    raw_candidates = result.get("raw_candidates", [])
+
+    sparse_hits_in_pool = sum(
+        1 for c in raw_candidates
+        if (c.get("sparse_rank") if isinstance(c, dict) else c[6]) is not None
+    )
+    #dense_hits_in_pool = sum(
+    #    1 for c in raw_candidates
+    #    if (c.get("dense_rank") if isinstance(c, dict) else c[5]) is not None
+    #)
 
     return {
         "answer": answer,
         "contexts": contexts,
         "retries": retries,
-        "final_relevance_score": score
+        "final_relevance_score": score,
+        "sparse_hits_in_pool":sparse_hits_in_pool,
+        #"dense_hits_in_pool":dense_hits_in_pool # Not actually needed.
+        "raw_candidate_count": len(raw_candidates)
     }
 
 # 3. Metric Evaluation Step.
@@ -269,25 +287,40 @@ def evaluate_sample(
 # 4. Main Benchmark Runner ---
 def main():
     test_path = f"tests/{TEST_FILENAME}"
+    output_csv = f"test_results/{TEST_RESULTS_FILENAME}"
+
     with open(test_path, "r", encoding="utf-8") as f:
         samples = json.load(f)
 
-    records = []
-    print(f"--- Running {len(samples)} Benchmark Queries through CRAG Pipeline ---")
+    # Load existing partial results if resuming an interrupted run
+    if os.path.exists(output_csv):
+        existing_df = pd.read_csv(output_csv)
+        records = existing_df.to_dict(orient="records")
+        completed_queries = set(existing_df["query"].tolist())
+        print(f"--- Resuming Benchmark: {len(completed_queries)}/{len(samples)} already completed ---")
+    else:
+        records = []
+        completed_queries = set()
+        print(f"--- Running {len(samples)} Benchmark Queries through CRAG Pipeline ---")
 
     for i, item in enumerate(samples, start=1):
         query = item["user_input"]
         reference = item["reference"]
+
+        if query in completed_queries:
+            print(f"[{i}/{len(samples)}] Skipping already completed: '{query}'")
+            continue
+
         print(f"\n[{i}/{len(samples)}] Query: '{query}'")
-        
+
         t0 = time.perf_counter()
         output = run_pipeline(query)
         duration = time.perf_counter() - t0
 
         print((
             f"    Graph done in {duration:.2f}s\n"
-            f"Retries: {output['retries']}\n"
-            f"Internal Eval Score: {output['final_relevance_score']:.2f}"
+            f"    Retries: {output['retries']}\n"
+            f"    Internal Eval Score: {output['final_relevance_score']:.2f}"
         ))
 
         eval_result: Dict[str, Any] = evaluate_sample(
@@ -298,7 +331,7 @@ def main():
         )
 
         records.append({
-            "query":query,
+            "query": query,
             "faithfulness": eval_result["faithfulness"],
             "answer_relevancy": eval_result["answer_relevancy"],
             "context_recall": eval_result["context_recall"],
@@ -306,9 +339,21 @@ def main():
             "retries": output["retries"],
             "internal_score": output["final_relevance_score"],
             "duration_sec": round(duration, 2),
-            "critique": eval_result["critique"]
+            "critique": eval_result["critique"],
+            "sparse_candidates": output["sparse_hits_in_pool"],
+            "raw_candidate_count": output["raw_candidate_count"]
         })
 
+        # Checkpoint immediately to disk after each completed sample
+        df = pd.DataFrame(records)
+        df.to_csv(output_csv, index=False)
+        print(
+            f"    [CHECKPOINT] Saved {len(records)}/{len(samples)} results to {output_csv}"
+        )
+
+        # Pace AFTER evaluate_sample() so both pipeline + judge calls get a breather
+        if i < len(samples):
+            time.sleep(4)
 
     df = pd.DataFrame(records)
 
@@ -325,7 +370,9 @@ def main():
             "context_precision",
             "retries",
             "internal_score",
-            "duration_sec"
+            "duration_sec",
+            "sparse_candidates",
+            "raw_candidate_count"
         ]
     ])
     print("-" * 50)

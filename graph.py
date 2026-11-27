@@ -129,29 +129,60 @@ class RouteDecision(BaseModel):
 # 2. LLMs & Threshold Configuration
 # =====================================================================
 
+def build_structured_chain(schema, primary_model: str = "gemini-3.5-flash-lite", timeout: float = 30.0):
+    """Creates a structured-output LLM chain with cross-generation fallbacks."""
+    chains = []
+
+    if primary_model == "gemini-3.5-flash-lite":
+        model_specs = [
+            ("gemini-3.5-flash-lite", {"thinking_level": "low"}),
+            ("gemini-3.8-flash", {"thinking_level": "low"}),
+            ("gemini-4-hydrogen", {"thinking_level": "low"}),
+        ]
+    else:
+        model_specs = [
+            ("gemini-3.8-flash", {"thinking_level": "low"}),
+            ("gemini-3.5-flash-lite", {"thinking_level": "low"}),
+            ("gemini-4-hydrogen", {"thinking_level": "low"}),
+        ]
+
+    for model_name, extra_kwargs in model_specs:
+        base = ChatGoogleGenerativeAI(
+            model=model_name,
+            api_key=api_key,
+            request_timeout=timeout,
+            max_retries=1,
+            **extra_kwargs,
+        ).with_structured_output(
+            schema,
+            method="json_schema"
+        )
+        chains.append(base)
+
+    return chains[0].with_fallbacks(chains[1:])
+
 # 2. Attach structured output to the model
-raw_llm = ChatGoogleGenerativeAI(
-    model="gemini-3.6-flash",
-    api_key=api_key,
-    request_timeout=30.0,
-    max_retries=1
+router_llm = build_structured_chain(
+    RouteDecision,
+    primary_model="gemini-3.5-flash-lite",
+    timeout=20.0
 )
-fast_llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash-lite",
-    api_key=api_key,
-    request_timeout=20.0,
-    max_retries=1
+evaluator_llm = build_structured_chain(
+    DocumentRelevanceEvaluation,
+    primary_model="gemini-3.5-flash-lite",
+    timeout=25.0
+)
+rewriter_llm = build_structured_chain(
+    TargetedQueryRewrite,
+    primary_model="gemini-3.5-flash-lite",
+    timeout=25.0
 )
 
-# Bind using Fast LLM
-router_llm = fast_llm.with_structured_output(RouteDecision)
-evaluator_llm = fast_llm.with_structured_output(DocumentRelevanceEvaluation)
-rewriter_llm = fast_llm.with_structured_output(TargetedQueryRewrite)
-
-#evaluator_llm = raw_llm.with_structured_output(DocumentRelevanceEvaluation)
-#rewriter_llm = raw_llm.with_structured_output(TargetedQueryRewrite)
-generator_llm = raw_llm.with_structured_output(RAGResponseEnvelope)
-#raw_llm.with_structured_output(RouteDecision)
+generator_llm = build_structured_chain(
+    RAGResponseEnvelope,
+    primary_model="gemini-3.8-flash",
+    timeout=45.0
+)
 
 # =====================================================================
 # 3. State Schema
@@ -203,10 +234,17 @@ def intent_guardrail_node(state: RAGState) -> Dict[str, Any]:
     prompt = [
         SystemMessage(
             content =(
-                "You are an intent classifier for a technical support assistant specialized exclusively "
-                "in the Zustand state management library for React.\n"
-                "Determine if the user's message needs Zustand documentation retrieval, is conversational chitchat, "
-                "or is completely out of scope."
+                "You are an intent router for a Zustand (React state management) documentation assistant.\n"
+                "Classify the user's message into one of three routes:\n"
+                "- 'retrieve_docs': ANY question about Zustand, React/TypeScript state management, stores "
+                "(e.g., create, getState, setState, selectors, slices, context providers with stores), "
+                "middleware (persist, immer, devtools, subscribeWithSelector), testing stores, or "
+                "comparisons between Zustand and other state libraries (Redux, Jotai, Valtio, Recoil). "
+                "IMPORTANT: Users often omit the word 'Zustand' and refer to custom store names (e.g., "
+                "'useBearStore', 'personStore') or React patterns from the docs. When in doubt, ALWAYS choose 'retrieve_docs'.\n"
+                "- 'conversational': Greetings, thanks, or meta-questions about what you can do.\n"
+                "- 'out_of_scope': ONLY queries completely unrelated to frontend/React/JavaScript state management "
+                "(e.g., cooking recipes, Python backend scripts, general trivia)."
             )
         ),
         HumanMessage(content=f"User Message: {query}")
@@ -249,6 +287,8 @@ def retrieve_node(state: RAGState) -> Dict[str, Any]:
 def rerank_node(state: RAGState) -> Dict[str, Any]: #async removed
     t0 = time.perf_counter()
     query = state["original_query"] #Note that this is still evaluating relevance on the human's question, not the re-written query.
+    if state["retry_count"] > 0:
+        query = f"{state["original_query"]} \n {state["current_query"]}"
     candidates = state["raw_candidates"]
 
     # Offload the PyTorch CPU compute to a worker thread
@@ -268,7 +308,7 @@ def evaluate_documents_node(state: RAGState) -> Dict[str, Any]:
     chunks = state["reranked_chunks"]
 
     context_preview = "\n\n".join(
-        f"[{idx+1}] File: {c.get('source_file')}\nSection: {c.get('header')}\nSnippet: {c.get('content', '')[:300]}..."
+        f"[{idx+1}] File: {c.get('source_file')}\nSection: {c.get('header')}\nSnippet: {c.get('content', '')[:2000]}..."
         for idx, c in enumerate(chunks)
     )
 
@@ -280,16 +320,12 @@ def evaluate_documents_node(state: RAGState) -> Dict[str, Any]:
                 "Evaluation Guidelines:\n"
                 "- Assign a relevance score from 0.0 to 1.0.\n"
                 "- Multi-Chunk Synthesis: Award 0.70 or higher if the retrieved chunks collectively "
-                "provide the necessary concepts, options, and syntax patterns to construct the answer, "
-                "even if no single chunk contains the exact combined example.\n"
-                "- Reserve scores below 0.70 strictly for cases where a critical API concept, option, "
+                "provide the necessary concepts, library names, options, or syntax patterns to construct "
+                "the answer, even if no single chunk contains the exact combined example.\n"
+                "- Reserve scores below 0.70 strictly for cases where a critical concept, API signature, "
                 "or configuration mechanism is genuinely absent from all retrieved snippets.\n"
-                "- If the context is insufficient, list the exact technical concepts or API signatures "
-                "that are missing."
-                #"You are an evaluator assessing whether retrieved documentation contains sufficient "
-                #"factual information and API references to answer a user's question about Zustand.\n"
-                #"Assign a relevance score from 0.0 to 1.0. If the context does not fully answer the "
-                #"prompt, list the exact technical concepts or API signatures that are missing." 
+                "- If the context is insufficient, list ONLY the specific concepts from the User Question "
+                "that are missing; do not invent generic missing APIs."
             )
         ),
         HumanMessage(
@@ -320,16 +356,22 @@ def rewrite_query_node(state: RAGState) -> Dict[str, Any]:
 
     prompt = [
         SystemMessage(
-            content = (
-                "You are a technical search query optimizer for Zustand documentation. "
-                "The previous retrieval failed to return documentation covering specific details. "
-                "Formulate a focused, keyword-rich search query targeting the missing concepts."
+            content=(
+                "You are a technical search query optimizer for Zustand documentation.\n"
+                "The previous retrieval did not fully answer the user's Original Goal.\n"
+                "Rules:\n"
+                "1. ALWAYS preserve the core subject and intent of the Original Goal—never replace it "
+                "with generic API terms like 'create store getState setState' unless the user asked for them.\n"
+                "2. Expand abstract concepts into concrete Zustand documentation keywords and synonyms "
+                "(e.g., 'other state management libraries' -> 'comparison Redux Valtio Jotai Recoil'; "
+                "'context provider' -> 'React Context createStore useStore Provider').\n"
+                "3. Keep the rewritten query concise and search-friendly (8-16 words)."
             )
         ),
         HumanMessage(
-            content = (
+            content=(
                 f"Original Goal: {original_query}\n"
-                f"Missing Information: {missing_str}\n"
+                f"Potentially Missing Details: {missing_str}\n"
                 f"Previous Query: {state['current_query']}"
             )
         ),

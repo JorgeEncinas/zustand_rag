@@ -35,15 +35,16 @@ HYBRID_SEARCH_SQL = """
             ROW_NUMBER() OVER (
                 ORDER BY ts_rank_cd(
                     content_tsv,
-                    plainto_tsquery('english', %s)
-                )
-                DESC
+                    plainto_tsquery('english', %s),
+                    2
+                ) DESC
             ) AS sparse_rank
         FROM zustand_chunks
         WHERE content_tsv @@ plainto_tsquery('english', %s)
         ORDER BY ts_rank_cd(
             content_tsv,
-            plainto_tsquery('english', %s)
+            plainto_tsquery('english', %s),
+            2
         ) DESC
         LIMIT %s
     )
@@ -67,7 +68,7 @@ HYBRID_SEARCH_SQL = """
     JOIN zustand_chunks c ON c.id = COALESCE(s.id, k.id)
     ORDER BY rrf_score DESC
     LIMIT %s;
-    """
+"""
 
 def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60):
     # 1. Embed query locally (normalized to match unit-sphere cosine similarity)
@@ -84,7 +85,7 @@ def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60
                     query_vector, query_vector, fetch_k,    # Semantic Parameters
                     query, query, query, fetch_k,           # Keyword Parameters
                     rrf_k, rrf_k,                           # RRF smoothing params
-                    top_k                                   # final output limit
+                    top_k                                   # Final output limit
                 )
             )
             rows = cur.fetchall()

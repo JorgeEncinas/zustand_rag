@@ -6,9 +6,17 @@ CREATE TABLE IF NOT EXISTS zustand_chunks (
     header_hierarchy TEXT,
     content TEXT NOT NULL,
     metadata JSONB DEFAULT '{}'::jsonb,
-    embedding vector(384), /* 1536-dim for OpenAI, 384 for sentence-transformers */
+    embedding vector(384), /* 1536-dim for OpenAI, 384 for sentence-transformers */ /* For code, include header and source file in the embedding! */
     content_tsv tsvector GENERATED ALWAYS AS (
-        to_tsvector('english', content)
+        setweight(
+            to_tsvector(
+                'english',
+                coalesce(header_hierarchy, '') || ' ' ||
+                regexp_replace(coalesce(source_file, ''), '[-_/.]+', ' ', 'g') /* Remove these characters to ensure we get separate searchable lexemes.*/
+            ),
+            'A' /* We try to add the header here with higher priority weight since it can indicate what this chunk is about */
+        ) ||
+        setweight(to_tsvector('english', coalesce(content, '')), 'B') /* And a slightly lower priority to the chunk itself (sparse representation only!) */
     ) STORED
 );
 

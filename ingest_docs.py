@@ -16,6 +16,29 @@ def ensure_docs_available():
     else:
         print("Zustand repository already cached locally.")
 
+def build_enriched_text(chunk_page_content, chunk_metadata) -> str:
+    """ Add in the document's source file and header to the chunk itself,
+        so that both Semantic and Sparse searching may benefit from these
+        terms when the chunk originally is code only, which would lack
+        important context.
+    """
+    # e.g. "docs/guides/typescript.md" -> "guides / typescript"
+    clean_source = (
+        chunk_metadata.get("source_file", "")
+        .replace(".md", "")
+        .replace(".mdx", "")
+        .replace("-", " ")
+        .replace("_", " ")
+    )
+    hierarchy = chunk_metadata.get("header_hierarchy", "").strip()
+
+    prefix_parts = [p for p in (clean_source, hierarchy) if p]
+    if not prefix_parts:
+        return chunk_page_content
+
+    header_banner = " | ".join(prefix_parts)
+    return f"Context: {header_banner}\n\n{chunk_page_content}"
+
 def parse_and_chunk_docs():
     """ Parses and chunks the Zustand documentation files."""
     headers_to_split_on = [
@@ -69,10 +92,13 @@ def parse_and_chunk_docs():
                 "source_file": str(relative_path),
                 **split.metadata
             }
+            page_content = split.page_content.strip()
             all_chunks.append({
-                "page_content": split.page_content.strip(),
+                "expanded_chunk": build_enriched_text(page_content, chunk_metadata),
+                "page_content": page_content,
                 "metadata": chunk_metadata
             })
+            
 
     return all_chunks
 

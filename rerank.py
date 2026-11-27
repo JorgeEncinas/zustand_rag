@@ -17,7 +17,7 @@ def rerank_chunks(query: str, candidates: list, top_n: int = 3):
         return []
 
     # 1. Format pairs: [ [query, chunk_content_1], [query, chunk_content_2], ... ]
-    pairs = [[query, candidate[3]] for candidate in candidates]
+    pairs = [[query, f"{candidate[1]} | {candidate[2]}\n {candidate[3]}"] for candidate in candidates]
 
     # 2. Predict cross-attention logits
     scores = reranker.predict(pairs)
