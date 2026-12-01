@@ -19,7 +19,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from dotenv import load_dotenv
 load_dotenv()
-from net_patch import force_ipv4
+from utils.net_patch import force_ipv4
 force_ipv4()
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 

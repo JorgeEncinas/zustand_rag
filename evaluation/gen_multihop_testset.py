@@ -17,7 +17,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from dotenv import load_dotenv
 load_dotenv()
-from net_patch import force_ipv4
+from utils.net_patch import force_ipv4
 force_ipv4()
 
 TEST_FILENAME = "test_multihop_synthetic.json"

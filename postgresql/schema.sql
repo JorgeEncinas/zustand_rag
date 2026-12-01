@@ -1,12 +1,14 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 
+DROP TABLE IF EXISTS zustand_chunks;
+
 CREATE TABLE IF NOT EXISTS zustand_chunks (
     id SERIAL PRIMARY KEY,
     source_file TEXT NOT NULL,
     header_hierarchy TEXT,
     content TEXT NOT NULL,
     metadata JSONB DEFAULT '{}'::jsonb,
-    embedding vector(384), /* 1536-dim for OpenAI, 384 for sentence-transformers */ /* For code, include header and source file in the embedding! */
+    embedding vector(384), /* 1536-dim for OpenAI, 384 for sentence-transformers BAAI/bge-small-en-v1.5 */ /* For code, include header and source file in the embedding! */
     content_tsv tsvector GENERATED ALWAYS AS (
         setweight(
             to_tsvector(

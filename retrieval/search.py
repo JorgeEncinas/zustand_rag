@@ -1,13 +1,14 @@
-import psycopg
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 from sentence_transformers import SentenceTransformer
 
-DB_URL = "postgresql://postgres:postgres@localhost:5432/zustand_rag"
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
+from config import DB_URL, ENCODING_MODEL_NAME
 
 print("Loading local embedding model...")
-model = SentenceTransformer(MODEL_NAME, local_files_only=True)
+model = SentenceTransformer(
+    ENCODING_MODEL_NAME,
+    local_files_only=True
+)
 
 # Initialized once; safe across multiple threads.
 pool = ConnectionPool(
@@ -69,6 +70,7 @@ HYBRID_SEARCH_SQL = """
     ORDER BY rrf_score DESC
     LIMIT %s;
 """
+
 
 def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60):
     # 1. Embed query locally (normalized to match unit-sphere cosine similarity)

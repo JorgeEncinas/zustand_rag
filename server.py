@@ -1,24 +1,22 @@
 import os
 import time
 import uuid
-import json
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 
-from net_patch import force_ipv4
+from utils.net_patch import force_ipv4
 force_ipv4()
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import List, Dict, Any
+from typing import List
 from fastapi.middleware.cors import CORSMiddleware
 
-from graph import rag_app
-from search import pool
+from orchestration.graph import rag_app
+from retrieval.search import pool
 
 
 @asynccontextmanager
@@ -39,19 +37,6 @@ async def lifespan(app: FastAPI):
         # 2. Touch local models (embedder / reranker) if imported
         # model.encode("warmup", normalize_embeddings=True)
 
-        # NOTE: This warmup will cause trouble, because it's not a real query, so the model can't yield results that it considers relevant
-        # I added a graph node that catches some words and determines intent, so now it may not be that much of a problem.
-        rag_app.invoke({
-            "original_query": "ping",
-            "current_query": "ping",
-            "retry_count": 0,
-            "relevance_score": 0.0,
-            "unanswered_aspects": [],
-            "raw_candidates": [],
-            "reranked_chunks": [],
-            "final_response": {},
-            "route_decision": "retrieve_docs"
-        })
         elapsed = time.perf_counter() - t0
         print(f"Pipeline ready! Warm-up completed in {elapsed:.2f}s")
     except Exception as e:

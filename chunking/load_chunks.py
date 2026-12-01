@@ -33,7 +33,11 @@ def insert_chunks():
 
             for i in range(0, total, BATCH_SIZE):
                 batch = chunks[i:i + BATCH_SIZE]
-                texts = [chunk["page_content"] for chunk in batch]
+                texts = [
+                    #chunk["page_content"] 
+                    chunk["expanded_chunk"] # NEW: Changed to the already-processed chunk with the path.
+                    for chunk in batch
+                ]
 
                 print(f"-- Embedding batch {i + 1} to {min(i+BATCH_SIZE, total)}...")
                 # Normalize embeddings so cosine similarity can use
@@ -49,13 +53,20 @@ def insert_chunks():
                     meta = chunk["metadata"]
                     source_file = meta.get("source_file", "")
 
-                    headers = [v for k, v in sorted(meta.items()) if k.startswith("Header")]
-                    header_hierarchy = " > ".join(headers) if headers else None
+                    # Seems like we were already doing this, so extract_headers function could be unnecessary?
+                    # headers = [v for k, v in sorted(meta.items()) if k.startswith("Header")]
+                    # header_hierarchy = " > ".join(headers) if headers else None
+                    # -- On the other hand, that means you can already get it from
+                    # the processed chunks instead of re-doing it here.
+                    header_hierarchy = meta.get("header_hierarchy") or None
 
                     rows_to_insert.append((
                         source_file,
                         header_hierarchy,
-                        chunk["page_content"],
+                        # We pass the normal page_content, not the expanded_chunk
+                        # because this is what will go into the "content" field,
+                        # which is combined by the schema with the header_hierarchy and source_file
+                        chunk["page_content"], 
                         json.dumps(meta),
                         embedding.tolist()
                     ))

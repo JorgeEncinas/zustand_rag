@@ -14,7 +14,7 @@ from langchain_google_genai import (
 
 from dotenv import load_dotenv
 load_dotenv()
-from net_patch import force_ipv4
+from utils.net_patch import force_ipv4
 force_ipv4()
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
@@ -287,7 +287,7 @@ def evaluate_sample(
 # 4. Main Benchmark Runner ---
 def main():
     test_path = f"tests/{TEST_FILENAME}"
-    output_csv = f"test_results/{TEST_RESULTS_FILENAME}"
+    output_csv = f"benchmarks/ragas/{TEST_RESULTS_FILENAME}"
 
     with open(test_path, "r", encoding="utf-8") as f:
         samples = json.load(f)
