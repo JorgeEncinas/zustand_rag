@@ -1,3 +1,18 @@
+import os
+from dotenv import load_dotenv
+
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+from orchestration.schemas import (
+    DocumentRelevanceEvaluation,
+    TargetedQueryRewrite,
+    RAGResponseEnvelope,
+    RouteDecision
+)
+
+load_dotenv()
+api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
 # =====================================================================
 # 2. LLMs & Threshold Configuration
 # =====================================================================

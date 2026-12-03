@@ -1,19 +1,17 @@
 import os
 import time
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
 import re
 
 load_dotenv()
 
-from typing import List, Dict, Any, TypedDict, Annotated, Literal
-from langgraph.graph import StateGraph, START, END
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import SystemMessage, HumanMessage
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from typing import Dict, Any
+from langgraph.graph import StateGraph, END
 
-from search import hybrid_search
-from rerank import rerank_chunks
+from langchain_core.messages import SystemMessage, HumanMessage
+
+from retrieval.search import hybrid_search
+from retrieval.rerank import rerank_chunks
 from orchestration.schemas import (
     DocumentRelevanceEvaluation,
     TargetedQueryRewrite,
@@ -21,23 +19,22 @@ from orchestration.schemas import (
     RouteDecision
 )
 from config import (
-    CONFIDENCE_THRESHOLD,
     MAX_RETRIES,
     TOP_N_CHUNKS,
     COMMON_PINGS
 )
-from helpers import safe_llm_invoke
-from workflow import (
-    merge_candidates,
-    route_initial_intent
+from orchestration.helpers import safe_llm_invoke
+from orchestration.workflow import (
+    route_initial_intent,
+    evaluate_retrieval_routing
 )
-from models import (
+from orchestration.models import (
     router_llm,
     evaluator_llm,
     rewriter_llm,
     generator_llm
 )
-from state import RAGState
+from orchestration.state import RAGState
 
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
@@ -115,9 +112,15 @@ def intent_guardrail_node(state: RAGState) -> Dict[str, Any]:
 # 2. Node: Hybrid Retrieval
 def retrieve_node(state: RAGState) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    query = state["current_query"]
+    dense_query = state["current_dense_query"]
+    sparse_query = state["current_sparse_query"]
     # Fetch candidate pool (e.g. top 15 candidates)
-    candidates = hybrid_search(query, top_k=15, fetch_k=30)
+    candidates = hybrid_search(
+        dense_query,
+        sparse_query,
+        top_k=15,
+        fetch_k=30
+    )
     print(f"[TIMING] retrieve_node (embedding + hybrid search DB): {time.perf_counter() - t0:.2f}s")
     return {"raw_candidates": candidates}
 
@@ -126,7 +129,7 @@ def rerank_node(state: RAGState) -> Dict[str, Any]: #async removed
     t0 = time.perf_counter()
     query = state["original_query"] #Note that this is still evaluating relevance on the human's question, not the re-written query.
     if state["retry_count"] > 0:
-        query = f"{state["original_query"]} \n {state["current_query"]}"
+        query = f"{state['original_query']} \n {state['current_dense_query']}"
     candidates = state["raw_candidates"]
 
     # Offload the PyTorch CPU compute to a worker thread
@@ -197,34 +200,48 @@ def rewrite_query_node(state: RAGState) -> Dict[str, Any]:
             content=(
                 "You are a technical search query optimizer for Zustand documentation.\n"
                 "The previous retrieval did not fully answer the user's Original Goal.\n"
-                "Rules:\n"
-                "1. ALWAYS preserve the core subject and intent of the Original Goal—never replace it "
-                "with generic API terms like 'create store getState setState' unless the user asked for them.\n"
-                "2. Expand abstract concepts into concrete Zustand documentation keywords and synonyms "
-                "(e.g., 'other state management libraries' -> 'comparison Redux Valtio Jotai Recoil'; "
-                "'context provider' -> 'React Context createStore useStore Provider').\n"
-                "3. Keep the rewritten query concise and search-friendly (8-16 words)."
+                "Produce TWO specialized queries from the missing details:\n"
+                "1. dense_query: A concise natural-language question/phrase (8-16 words) for "
+                "semantic vector search. ALWAYS preserve the core subject of the Original Goal—"
+                "never replace it with generic API terms like 'create store getState setState' "
+                "unless asked.\n"
+                "2. sparse_query: 2 to 5 concrete Zustand keywords, API names, or exact quoted "
+                "phrases connected with OR for PostgreSQL websearch_to_tsquery (remember that "
+                "space-separated words require ALL terms to match, so use OR between synonyms/alternatives).\n"
+                "Examples:\n"
+                "- 'other state management libraries' -> "
+                "dense_query: 'How does Zustand compare to Redux, Valtio, Jotai, and Recoil?' | "
+                "sparse_query: 'comparison OR Redux OR Valtio OR Jotai'\n"
+                "- 'context provider' -> "
+                "dense_query: 'How to initialize Zustand store with React Context and Provider' | "
+                "sparse_query: 'createStore OR useStore OR Context OR Provider'"
             )
         ),
         HumanMessage(
             content=(
                 f"Original Goal: {original_query}\n"
                 f"Potentially Missing Details: {missing_str}\n"
-                f"Previous Query: {state['current_query']}"
+                f"Previous Dense Query: {state['current_dense_query']}\n"
+                f"Previous Sparse Query: {state['current_sparse_query']}"
             )
         ),
     ]
 
-    result: TargetedQueryRewrite = safe_llm_invoke(rewriter_llm, prompt) #rewriter_llm.invoke(prompt)
+    result: TargetedQueryRewrite = safe_llm_invoke(
+        rewriter_llm,
+        prompt,
+    )  #rewriter_llm.invoke(prompt)
 
     print(
         f"[TIMING] rewrite_query_node: {time.perf_counter() - t0:.2f}s\n"
         f"Attempt {current_retry}/{MAX_RETRIES}\n"
-        f"New Query: '{result.improved_query}'"
+        f"New Dense Query: '{result.improved_dense_query}'\n"
+        f"New Sparse Query: '{result.improved_sparse_query}'"
     )
 
     return {
-        "current_query": result.improved_query,
+        "current_dense_query": result.improved_dense_query,
+        "current_sparse_query": result.improved_sparse_query,
         "retry_count": current_retry
     }
 

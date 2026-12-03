@@ -19,10 +19,10 @@ force_ipv4()
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 TEST_FILENAME = "test_multihop_synthetic.json"
-TEST_RESULTS_FILENAME = "benchmark_results.csv"
+TEST_RESULTS_FILENAME = "benchmark_results_2026_12_03_14_56.csv"
 
 # Import your compiled LangGraph app
-from graph import rag_app
+from orchestration.graph import rag_app
 
 # --- PART 1: Atomic Decomposition Schema (No Scalar Grade Inflation) ---
 class ClaimAudit(BaseModel):
@@ -177,7 +177,8 @@ def run_pipeline(query: str) -> Dict[str, Any]:
     """Runs a single query through the CRAG graph and extracts Ragas inputs."""
     initial_state = {
         "original_query": query,
-        "current_query": query,
+        "current_dense_query": query,
+        "current_sparse_query": query,
         "retry_count": 0,
         "relevance_score": 0.0,
         "unanswered_aspects": [],

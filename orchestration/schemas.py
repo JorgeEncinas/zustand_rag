@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Literal
 from pydantic import BaseModel, Field
 
 # =====================================================================
@@ -29,8 +29,23 @@ class DocumentRelevanceEvaluation(BaseModel):
 
 class TargetedQueryRewrite(BaseModel):
     """Refined search query targeted at missing documentation aspects."""
-    improved_query: str = Field(
-        description="A focused, keyword-rich search query designed to retrieve missing technical details from Zustand docs."
+    #improved_query: str = Field(
+    #    description="A focused, keyword-rich search query designed to retrieve missing technical details from Zustand docs."
+    #)
+    improved_dense_query: str = Field(
+        description=(
+            "A concise, self-contained natural-language search query (8-16 words) "
+            "preserving the Original Goal while targeting the missing details for "
+            "dense semantic embedding retrieval."
+        )
+    )
+    improved_sparse_query: str = Field(
+        description=(
+            "2 to 5 high-signal Zustand API terms, function names, or exact quoted phrases "
+            "separated by OR (e.g., 'Redux OR Valtio OR Jotai OR comparison' or "
+            "'createStore OR \"useStore\" OR Context') for PostgreSQL websearch_to_tsquery. "
+            "No filler words or punctuation."
+        )
     )
 
 class RAGResponseEnvelope(BaseModel):

@@ -1,5 +1,5 @@
 from sentence_transformers import CrossEncoder
-from search import hybrid_search
+from retrieval.search import hybrid_search
 
 from config import RERANKER_MODEL_NAME
 
@@ -15,7 +15,16 @@ def rerank_chunks(query: str, candidates: list, top_n: int = 3):
         return []
 
     # 1. Format pairs: [ [query, chunk_content_1], [query, chunk_content_2], ... ]
-    pairs = [[query, f"{candidate[1]} | {candidate[2]}\n {candidate[3]}"] for candidate in candidates]
+    # Note we're prepending the source_file, AND the header, to the content.
+    pairs = [
+        [
+            query,
+            f"{candidate[1]} | {candidate[2]}\n {candidate[3]}"
+            if candidate[2] #Avoid adding "None" when candidate[2] doesn't exist
+            else f"{candidate[1]}\n{candidate[3]}"
+        ]
+        for candidate in candidates
+    ]
 
     # 2. Predict cross-attention logits
     scores = reranker.predict(pairs)

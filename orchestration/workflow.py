@@ -4,28 +4,11 @@ from config import (
     CONFIDENCE_THRESHOLD,
     MAX_RETRIES
 )
-from state import RAGState
+from orchestration.state import RAGState
 
 # =====================================================================
 # 0. Key Functions for Graph flow purposes
 # =====================================================================
-
-#Deduplication Reducer (Pool candidates, merging new candidates and existing ones.)
-def merge_candidates(existing: List[Any], new_items: List[Any]) -> List[Any]:
-    """Combines candidate pools across retries and deduplicates by chunk ID."""
-    if not existing:
-        return new_items
-
-    # candidate[0] is candidate ID in your SQL tuple (id, source_file, header, content, ...)
-    seen_ids = {c[0] for c in existing}
-    combined = list(existing)
-
-    for item in new_items:
-        if item[0] not in seen_ids:
-            seen_ids.add(item[0])
-            combined.append(item)
-
-    return combined
 
 def route_initial_intent(state: RAGState) -> str:
     # If chitchat or out-of-scope, short-circuit straight to END

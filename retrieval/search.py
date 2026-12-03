@@ -20,33 +20,36 @@ pool = ConnectionPool(
 )
 
 HYBRID_SEARCH_SQL = """
-    WITH semantic_search AS (
+    WITH query_params AS (
         SELECT
-            id,
+            %s::vector AS dense_vec,
+            websearch_to_tsquery('english', regexp_replace(%s, '[-_/.]+', ' ', 'g')) AS sparse_tsq
+    ),
+    semantic_search AS (
+        SELECT
+            c.id,
             ROW_NUMBER() OVER (
-                ORDER BY embedding <=> %s::vector
+                ORDER BY c.embedding <=> p.dense_vec
             ) AS dense_rank
-        FROM zustand_chunks
-        ORDER BY embedding <=> %s::vector
+        FROM zustand_chunks c
+        CROSS JOIN query_params p
+        ORDER BY c.embedding <=> p.dense_vec
         LIMIT %s
     ),
     keyword_search AS (
         SELECT
-            id,
+            c.id,
             ROW_NUMBER() OVER (
                 ORDER BY ts_rank_cd(
-                    content_tsv,
-                    plainto_tsquery('english', %s),
+                    c.content_tsv,
+                    p.sparse_tsq,
                     2
                 ) DESC
             ) AS sparse_rank
-        FROM zustand_chunks
-        WHERE content_tsv @@ plainto_tsquery('english', %s)
-        ORDER BY ts_rank_cd(
-            content_tsv,
-            plainto_tsquery('english', %s),
-            2
-        ) DESC
+        FROM zustand_chunks c
+        CROSS JOIN query_params p
+        WHERE c.content_tsv @@ p.sparse_tsq
+        ORDER BY ts_rank_cd(c.content_tsv, p.sparse_tsq, 2) DESC
         LIMIT %s
     )
     SELECT
@@ -54,14 +57,8 @@ HYBRID_SEARCH_SQL = """
         c.source_file,
         c.header_hierarchy,
         c.content,
-        COALESCE(
-            1.0 / (%s + s.dense_rank),
-            0.0
-        ) +
-        COALESCE(
-            1.0 / (%s + k.sparse_rank),
-            0.0
-        ) AS rrf_score,
+        COALESCE(1.0 / (%s + s.dense_rank), 0.0) +
+        COALESCE(1.0 / (%s + k.sparse_rank), 0.0) AS rrf_score,
         s.dense_rank,
         k.sparse_rank
     FROM semantic_search s
@@ -71,11 +68,17 @@ HYBRID_SEARCH_SQL = """
     LIMIT %s;
 """
 
-
-def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60):
+def hybrid_search(
+        dense_query: str,
+        sparse_query: str | None = None,
+        top_k: int = 5,
+        fetch_k: int = 20,
+        rrf_k: int = 60
+    ):
+    effective_sparse_query = sparse_query if sparse_query is not None else dense_query
     # 1. Embed query locally (normalized to match unit-sphere cosine similarity)
     query_vector = model.encode(
-        query,
+        dense_query,
         normalize_embeddings=True
     ).tolist()
 
@@ -84,8 +87,10 @@ def hybrid_search(query: str, top_k: int = 5, fetch_k: int = 20, rrf_k: int = 60
             cur.execute(
                 HYBRID_SEARCH_SQL,
                 (
-                    query_vector, query_vector, fetch_k,    # Semantic Parameters
-                    query, query, query, fetch_k,           # Keyword Parameters
+                    query_vector,
+                    effective_sparse_query,                 # query_params CTE
+                    fetch_k,                                # semantic_search LIMIT
+                    fetch_k,                                # keyword_search LIMIT
                     rrf_k, rrf_k,                           # RRF smoothing params
                     top_k                                   # Final output limit
                 )

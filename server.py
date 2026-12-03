@@ -91,7 +91,8 @@ def chat_endpoint(request: QueryRequest):
     
     initial_state = {
         "original_query": request.query,
-        "current_query": request.query,
+        "current_dense_query": request.query,
+        "current_sparse_query": request.query,
         "retry_count": 0,
         "relevance_score": 0.0,
         "unanswered_aspects": [],
