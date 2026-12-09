@@ -72,3 +72,13 @@ class RouteDecision(BaseModel):
         default="",
         description="A polite, direct response if the route is 'conversational' or 'out_of_scope'. Empty if 'retrieve_docs'."
     )
+    initial_sparse_query: str | None = Field(
+        default=None,
+        description=(
+            "When route is 'retrieve_docs', strip conversational filler from the user's "
+            "question and keep ONLY the 2 to 3 core technical nouns, APIs, or concepts "
+            "separated by spaces (which PostgreSQL websearch_to_tsquery matches with AND). "
+            "Do NOT use OR or invent synonyms. Examples: "
+            "'persist partialize' | 'PositionStoreProvider' | 'Next.js hydration' | 'TypeScript Jest'."
+        )
+    )

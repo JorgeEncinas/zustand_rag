@@ -19,7 +19,7 @@ force_ipv4()
 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 TEST_FILENAME = "test_multihop_synthetic.json"
-TEST_RESULTS_FILENAME = "benchmark_results_2026_12_03_14_56.csv"
+TEST_RESULTS_FILENAME = "benchmark_results_2026_12_03_19_25.csv"
 
 # Import your compiled LangGraph app
 from orchestration.graph import rag_app
@@ -390,7 +390,7 @@ def main():
     print("=" * 50)
 
     # Save to disk
-    df.to_csv("benchmark_results.csv", index=False)
+    df.to_csv(output_csv, index=False)
     print("Results saved to benchmark_results.csv")
 
 if __name__ == "__main__":

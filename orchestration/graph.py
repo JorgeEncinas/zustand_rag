@@ -21,7 +21,8 @@ from orchestration.schemas import (
 from config import (
     MAX_RETRIES,
     TOP_N_CHUNKS,
-    COMMON_PINGS
+    COMMON_PINGS,
+    TOP_K_HYBRID_SEARCH_RESULTS
 )
 from orchestration.helpers import safe_llm_invoke
 from orchestration.workflow import (
@@ -106,7 +107,8 @@ def intent_guardrail_node(state: RAGState) -> Dict[str, Any]:
         }
 
     return {
-        "route_decision": "retrieve_docs"
+        "route_decision": "retrieve_docs",
+        "current_sparse_query": decision.initial_sparse_query or state["original_query"]
     }
 
 # 2. Node: Hybrid Retrieval
@@ -118,7 +120,7 @@ def retrieve_node(state: RAGState) -> Dict[str, Any]:
     candidates = hybrid_search(
         dense_query,
         sparse_query,
-        top_k=15,
+        top_k=TOP_K_HYBRID_SEARCH_RESULTS,
         fetch_k=30
     )
     print(f"[TIMING] retrieve_node (embedding + hybrid search DB): {time.perf_counter() - t0:.2f}s")
@@ -132,7 +134,6 @@ def rerank_node(state: RAGState) -> Dict[str, Any]: #async removed
         query = f"{state['original_query']} \n {state['current_dense_query']}"
     candidates = state["raw_candidates"]
 
-    # Offload the PyTorch CPU compute to a worker thread
     top_chunks = rerank_chunks(
         query,
         candidates,

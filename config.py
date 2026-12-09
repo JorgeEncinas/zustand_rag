@@ -17,5 +17,6 @@ RERANKER_MODEL_NAME = "BAAI/bge-reranker-base"
 # ================================
 CONFIDENCE_THRESHOLD = 0.70 # Less than this, it re-queries.
 MAX_RETRIES = 1             # Save on LLM calls.
-TOP_N_CHUNKS = 3            #
+TOP_N_CHUNKS = 4            # How many chunks to return from the Reranking process
+TOP_K_HYBRID_SEARCH_RESULTS = 25    # How many results to take in Hybrid Retrieval
 COMMON_PINGS = {"ping", "pong", "test", "hello", "hi", "hey", "hola", "thanks", "thank you"} # Easy non-relevance detection.
