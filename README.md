@@ -39,7 +39,7 @@ A more detailed post-mortem is in the works, but in short:
 
 1. **Chunk representation matters most:** Embedding source file paths and section headers alongside chunk content (and weighting them `'A'` in PostgreSQL `tsvector`) delivered the largest jump in retrieval quality.
 2. **Lexical search requires stripped-down `AND` queries:** Raw conversational prompts fail implicit `AND` matching in PostgreSQL `websearch_to_tsquery`, while naive `OR` queries flood Reciprocal Rank Fusion with noisy matches. Stripping queries down to 2–3 core technical terms balances precision and recall.
-3. **Widening the pre-reranker pool (`top_k=25`) and keeping `TOP_N_CHUNKS=4` improved recall:** Giving `bge-reranker-base` a wider RRF candidate pool prevented sparse hits from evicting valid dense matches prematurely, and keeping 4 post-rerank chunks recovered multi-chunk answers (`0.893` context recall, `1.000` faithfulness) with minimal impact on context precision (`0.726`).
+3. **Widening the pre-reranker pool (`top_k=25`) and keeping `TOP_N_CHUNKS=4` improved recall:** Giving `bge-reranker-base` a wider RRF candidate pool prevented sparse hits from evicting valid dense matches prematurely, and keeping 4 post-rerank chunks recovered multi-chunk answers with minimal impact on context precision.
 
 ### Averages
 As of the last of my tests, here are the results:
