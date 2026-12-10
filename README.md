@@ -13,6 +13,7 @@ Key features:
 
 # Tech Stack
 
+- **Docker:** Holds the PostgreSQL instance.
 - **PostgreSQL (`pgvector` + Full-Text Search):** Stores Zustand documentation chunks with context-enriched metadata (`source_file` and section `header`).
   - `embedding` (`pgvector` with HNSW index): Dense embeddings via `BAAI/bge-small-en-v1.5`.
   - `content_tsv` (`tsvector` with GIN index): Weighted sparse vectors prioritizing source file paths and section headers (`'A'`) over body content (`'B'`).
