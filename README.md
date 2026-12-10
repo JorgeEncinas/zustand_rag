@@ -22,7 +22,9 @@ Key features:
 
 # System Evaluation
 
-To evaluate the system, there's a Corpus-Driven Multi-Hop Synthetic Dataset Generator under `evaluation/gen_multihop_testset.py` which was used to create up to 12 different test queries, with 2 additional queries being used as non-relevant queries, testing if the system indeed turns the user away in these cases.
+To evaluate the system, there's a Corpus-Driven Multi-Hop Synthetic Dataset Generator under `evaluation/gen_multihop_testset.py` which was used to create up to 12 different test queries.
+
+There are 2 additional test queries being used as non-relevant queries, testing if the system indeed indicates these queries are beyond its scope. The total number of tests is thus 14.
 
 We evaluate five metrics:
 - Faithfulness
